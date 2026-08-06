@@ -1,0 +1,510 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <title>Arduino Sensor Monitor</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/gauge.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.0.0"></script>
+    <style>
+        .tab-content {
+            display: none;
+        }
+        .tabs button {
+            padding: 10px;
+            cursor: pointer;
+            margin: 5px;
+            background-color: #f0f0f0;
+        }
+        .tabs button.active {
+            background-color: #ddd;
+        }
+        table {
+            width: 100%;
+            margin-top: 10px;
+            border-collapse: collapse;
+        }
+        table, th, td {
+            border: 1px solid #ddd;
+        }
+        th, td {
+            padding: 8px;
+            text-align: center;
+        }
+        .dials {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            gap: 20px;
+            flex-wrap: wrap;
+        }
+        .dial-container {
+            width: 250px;
+            text-align: center;
+        }
+        .analog-dial {
+            width: 150px;
+            height: 150px;
+            border: 4px solid black;
+            border-radius: 50%;
+            position: relative;
+            margin: 0 auto;
+        }
+        .dial-hand {
+            width: 2px;
+            height: 60px;
+            background-color: red;
+            position: absolute;
+            top: 25px;
+            left: 74px;
+            transform-origin: bottom center;
+            transition: transform 0.2s ease-out;
+        }
+        .tick-label {
+            position: absolute;
+            font-size: 12px;
+            font-weight: bold;
+        }
+        .tick-label-light {
+            transform-origin: 50% 50%;
+        }
+        .tick-label-distance {
+            transform-origin: 50% 50%;
+        }
+    </style>
+</head>
+<body>
+    <h1>Sensor Monitor</h1>
+
+    <div class="tabs">
+        <button class="active" onclick="openTab(event, 'data')">Data</button>
+        <button onclick="openTab(event, 'chart')">Chart</button>
+        <button onclick="openTab(event, 'dials')">Dials</button>
+    </div>
+
+    <div id="data" class="tab-content" style="display: block;">
+        <h2>Control Buttons</h2>
+        <button onclick="openSystem()">Open</button>
+        <button onclick="startMonitoring()">Start</button>
+        <button onclick="stopMonitoring()">Stop</button>
+        <button onclick="closeSystem()">Close</button>
+        
+        <h2>Data Source Selection</h2>
+        <label for="dataSource">Data source:</label>
+        <select id="dataSource" onchange="loadDataSource()">
+            <option value="new">New measurement</option>
+            <option value="file">File</option>
+            <option value="database">Database</option>
+        </select>
+
+        <label for="measurementIndex">Measurement index:</label>
+        <input type="number" id="measurementIndex" min="1" value="1" onchange="loadDataSource()">
+
+        <h2>Latest Measurements:</h2>
+        <p id="statusMessage">Waiting for initialization...</p>
+
+        <table id="dataTable">
+            <thead>
+                <tr>
+                    <th>Distance (cm)</th>
+                    <th>Light Intensity</th>
+                </tr>
+            </thead>
+            <tbody></tbody>
+        </table>
+    </div>
+
+    <div id="chart" class="tab-content">
+        <h2>Measurement Chart:</h2>
+        <canvas id="myChart" width="400" height="200"></canvas>
+    </div>
+
+    <div id="dials" class="tab-content">
+        <h2>Dials</h2>
+        <div class="dials">
+            <div class="dial-container">
+                <h3>Light Intensity</h3>
+                <div class="analog-dial" id="lightAnalogDial">
+                    <div class="dial-hand" id="lightHand"></div>
+                    <div class="tick-label tick-label-light" style="top: 2px; left: 50%; transform: translateX(-50%);">512</div>
+                    <div class="tick-label tick-label-light" style="top: 50%; right: 2px; transform: translateY(-50%);">1024</div>
+                    <div class="tick-label tick-label-light" style="bottom: 2px; left: 50%; transform: translateX(-50%);">0</div>
+                    <div class="tick-label tick-label-light" style="top: 50%; left: 2px; transform: translateY(-50%);">256</div>
+                    <div class="tick-label tick-label-light" style="top: 50%; left: 50%; transform: translate(-50%, -50%);">o</div>
+                </div>
+                <p id="lightValue">0</p>
+            </div>
+            <div class="dial-container">
+                <h3>Distance (cm)</h3>
+                <div class="analog-dial" id="distanceAnalogDial">
+                    <div class="dial-hand" id="distanceHand"></div>
+                    <div class="tick-label tick-label-distance" style="top: 2px; left: 50%; transform: translateX(-50%);">250</div>
+                    <div class="tick-label tick-label-distance" style="top: 50%; right: 2px; transform: translateY(-50%);">500</div>
+                    <div class="tick-label tick-label-distance" style="bottom: 2px; left: 50%; transform: translateX(-50%);">0</div>
+                    <div class="tick-label tick-label-distance" style="top: 50%; left: 2px; transform: translateY(-50%);">125</div>
+                    <div class="tick-label tick-label-distance" style="top: 50%; left: 50%; transform: translate(-50%, -50%);">o</div>
+                </div>
+                <p id="distanceValue">0 cm</p>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        window.onload = () => {
+            // Initialize chart
+            createChart();
+
+            // Load data for the first time if file is selected
+            loadDataSource();
+
+            // Show default tab
+            openTab(null, 'data');
+        };
+        
+        function createChart() {
+            const ctx = document.getElementById('myChart').getContext('2d');
+            chartInstance = new Chart(ctx, {
+                type: 'line',
+                data: {
+                    labels: [],
+                    datasets: [
+                        {
+                            label: 'Distance (cm)',
+                            borderColor: 'blue',
+                            fill: false,
+                            data: []
+                        },
+                        {
+                            label: 'Light Intensity',
+                            borderColor: 'orange',
+                            fill: false,
+                            data: []
+                        }
+                    ]
+                },
+                options: {
+                    responsive: true,
+                    scales: {
+                        x: {
+                            title: { display: true, text: 'Time / Index' },
+                        },
+                        y: {
+                            beginAtZero: true,
+                        }
+                    },
+                    plugins: {
+                        zoom: {
+                            pan: {
+                                enabled: true,
+                                mode: 'x',
+                                modifierKey: 'ctrl'
+                            },
+                            zoom: {
+                                wheel: {
+                                    enabled: true,
+                                },
+                                pinch: {
+                                    enabled: true
+                                },
+                                mode: 'x',
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        
+        let monitoringActive = false;
+        let chartInstance = null;
+        let startTime = null;
+        let allLabels = [], allDistances = [], allLights = [];
+        const maxDisplayPoints = 24;
+        let systemOpened = false;
+        let updateInterval = null;
+
+        async function getData() {
+            const response = await fetch('/data');
+            return await response.json();
+        }
+
+        async function updateLastValues() {
+            if (!monitoringActive) return;
+
+            const data = await getData();
+            if (data.distance.length > 0 && data.light.length > 0) {
+                const lastDistance = data.distance.at(-1);
+                const lastLight = data.light.at(-1);
+
+                const table = document.getElementById("dataTable").getElementsByTagName('tbody')[0];
+                const newRow = table.insertRow();
+                newRow.insertCell(0).textContent = lastDistance.toFixed(2);
+                newRow.insertCell(1).textContent = lastLight.toFixed(2);
+
+                const timeElapsed = Math.floor((Date.now() - startTime) / 1000);
+                allLabels.push(timeElapsed.toString());
+                allDistances.push(lastDistance);
+                allLights.push(lastLight);
+
+                if (chartInstance) {
+                    chartInstance.data.labels = allLabels.slice(-maxDisplayPoints);
+                    chartInstance.data.datasets[0].data = allDistances.slice(-maxDisplayPoints);
+                    chartInstance.data.datasets[1].data = allLights.slice(-maxDisplayPoints);
+                    chartInstance.update();
+                }
+
+                document.getElementById("lightValue").textContent = lastLight.toFixed(2);
+                document.getElementById("distanceValue").textContent = `${lastDistance.toFixed(2)} cm`;
+
+                updateAnalogNeedle("lightHand", lastLight, 0, 1024, 'light');
+                updateAnalogNeedle("distanceHand", lastDistance, 0, 500, 'distance');
+            }
+        }
+        
+        async function loadDataSource() {
+            const dataSource = document.getElementById("dataSource").value;
+            const measurementIndex = parseInt(document.getElementById("measurementIndex").value) - 1;
+
+            function clearDisplay() {
+                // Clear table
+                document.getElementById("dataTable").getElementsByTagName('tbody')[0].innerHTML = "";
+
+                // Clear chart
+                if (chartInstance) {
+                    chartInstance.data.labels = [];
+                    chartInstance.data.datasets[0].data = [];
+                    chartInstance.data.datasets[1].data = [];
+                    chartInstance.update();
+                }
+
+                // Reset dials
+                document.getElementById("lightValue").textContent = "0";
+                document.getElementById("distanceValue").textContent = "0 cm";
+                updateAnalogNeedle("lightHand", 0, 0, 1024, 'light');
+                updateAnalogNeedle("distanceHand", 0, 0, 500, 'distance');
+            }
+
+            if (dataSource === "new") {
+                clearDisplay();
+                document.getElementById("statusMessage").textContent = "Waiting for new measurement...";
+                return;
+            }
+
+            let data;
+            try {
+                if (dataSource === "file") {
+                    const response = await fetch(`/data/file?index=${measurementIndex}`);
+                    data = await response.json();
+
+                    if (data.error || !data.distance || !data.light) {
+                        clearDisplay();
+                        document.getElementById("statusMessage").textContent = `Error: ${data.error || "Invalid index or corrupted data."}`;
+                        return;
+                    }
+
+                    allLabels = data.distance.map((_, i) => i.toString());
+                    allDistances = data.distance;
+                    allLights = data.light;
+
+                    // Update chart
+                    if (chartInstance) {
+                        chartInstance.data.labels = allLabels;
+                        chartInstance.data.datasets[0].data = allDistances;
+                        chartInstance.data.datasets[1].data = allLights;
+                        chartInstance.update();
+                    }
+
+                    // Update table
+                    const table = document.getElementById("dataTable").getElementsByTagName('tbody')[0];
+                    table.innerHTML = "";
+                    for (let i = 0; i < data.distance.length; i++) {
+                        const newRow = table.insertRow();
+                        newRow.insertCell(0).textContent = data.distance[i].toFixed(2);
+                        newRow.insertCell(1).textContent = data.light[i].toFixed(2);
+                    }
+
+                    document.getElementById("statusMessage").textContent = `Displayed measurement #${measurementIndex + 1}`;
+                } else if (dataSource === 'database') {
+                    const response = await fetch(`/data/database?index=${measurementIndex}`);
+                    data = await response.json();
+
+                    if (data.error || !data.distance || !data.light) {
+                        clearDisplay();
+                        document.getElementById("statusMessage").textContent = `Error: ${data.error || "Invalid index or corrupted data."}`;
+                        return;
+                    }
+
+                    allLabels = data.distance.map((_, i) => i.toString());
+                    allDistances = data.distance;
+                    allLights = data.light;
+
+                    // Update chart
+                    if (chartInstance) {
+                        chartInstance.data.labels = allLabels;
+                        chartInstance.data.datasets[0].data = allDistances;
+                        chartInstance.data.datasets[1].data = allLights;
+                        chartInstance.update();
+                    }
+
+                    // Update table
+                    const table = document.getElementById("dataTable").getElementsByTagName('tbody')[0];
+                    table.innerHTML = "";
+                    for (let i = 0; i < data.distance.length; i++) {
+                        const newRow = table.insertRow();
+                        newRow.insertCell(0).textContent = data.distance[i].toFixed(2);
+                        newRow.insertCell(1).textContent = data.light[i].toFixed(2);
+                    }
+
+                    document.getElementById("statusMessage").textContent = `Displayed database measurement #${measurementIndex + 1}`;
+                }
+            } catch (err) {
+                clearDisplay();
+                document.getElementById("statusMessage").textContent = `Error loading data: ${err.message}`;
+            }
+        }
+
+        function updateAnalogNeedle(handId, value, min, max, dialType) {
+            let angle = 0;
+            
+            if (dialType === 'light') {
+                if (value <= 256) {
+                    angle = 180 + (value / 256) * 90;
+                } else if (value <= 512) {
+                    angle = 270 + ((value - 256) / 256) * 90;
+                } else if (value <= 1024) {
+                    angle = 0 + ((value - 512) / 512) * 90;
+                }
+            } else if (dialType === 'distance') {
+                if (value <= 125) {
+                    angle = 180 + (value / 125) * 90;
+                } else if (value <= 250) {
+                    angle = 270 + ((value - 125) / 125) * 90;
+                } else if (value <= 500) {
+                    angle = 0 + ((value - 250) / 250) * 90;
+                }
+            }
+
+            document.getElementById(handId).style.transform = `rotate(${angle}deg)`;
+        }
+
+        function createChart() {
+            const ctx = document.getElementById('myChart').getContext('2d');
+            chartInstance = new Chart(ctx, {
+                type: 'line',
+                data: {
+                    labels: allLabels,
+                    datasets: [
+                        { label: 'Distance (cm)', data: allDistances, borderColor: 'red', fill: false, yAxisID: 'y' },
+                        { label: 'Light Intensity', data: allLights, borderColor: 'orange', fill: false, yAxisID: 'y1' }
+                    ]
+                },
+                options: {
+                    animation: false,
+                    scales: {
+                        x: {
+                            title: { display: true, text: 'Time (seconds)' },
+                            ticks: {
+                                callback: function(value) {
+                                    const label = this.getLabelForValue(value);
+                                    return parseInt(label) % 2 === 0 ? label : '';
+                                }
+                            }
+                        },
+                        y: {
+                            type: 'linear', position: 'left', beginAtZero: true,
+                            title: { display: true, text: 'Distance (cm)' }
+                        },
+                        y1: {
+                            type: 'linear', position: 'right', beginAtZero: true,
+                            grid: { drawOnChartArea: false },
+                            title: { display: true, text: 'Light Intensity' }
+                        }
+                    }
+                }
+            });
+        }
+
+        function openSystem() {
+            document.getElementById("statusMessage").textContent = "Initiating communication with device...";
+            fetch('/open', { method: 'POST' }).then(() => {
+                document.getElementById("statusMessage").textContent = "Connection established with device.";
+                systemOpened = true;
+            });
+        }
+
+        function startMonitoring() {
+            if (!systemOpened) {
+                document.getElementById("statusMessage").textContent = "You must press Open first!";
+                return;
+            }
+
+            monitoringActive = true;
+            startTime = allLabels.length > 0 ? Date.now() - parseInt(allLabels.at(-1)) * 1000 : Date.now();
+
+            fetch('/start-monitoring', { method: 'POST' }).then(() => {
+                document.getElementById("statusMessage").textContent = "Monitoring started.";
+                if (!updateInterval) {
+                    updateInterval = setInterval(updateLastValues, 1000);
+                }
+            });
+        }
+
+        function stopMonitoring() {
+            monitoringActive = false;
+            clearInterval(updateInterval);
+            updateInterval = null;
+            fetch('/stop-monitoring', { method: 'POST' }).then(() => {
+                document.getElementById("statusMessage").textContent = "Monitoring stopped.";
+            });
+        }
+
+        function closeSystem() {
+            fetch('/close', { method: 'POST' }).then(() => {
+                document.getElementById("statusMessage").textContent = "Device has been shut down.";
+                systemOpened = false;
+
+                allLabels = [];
+                allDistances = [];
+                allLights = [];
+                
+                const table = document.getElementById("dataTable").getElementsByTagName('tbody')[0];
+                table.innerHTML = "";
+
+                if (chartInstance) {
+                    chartInstance.data.labels = allLabels;
+                    chartInstance.data.datasets[0].data = allDistances;
+                    chartInstance.data.datasets[1].data = allLights;
+                    chartInstance.update();
+                }
+
+                clearInterval(updateInterval);
+                updateInterval = null;
+
+                document.getElementById("statusMessage").textContent = "Ready for new measurement.";
+                
+                updateAnalogNeedle("lightHand", 0, 0, 1024, 'light');
+                updateAnalogNeedle("distanceHand", 0, 0, 500, 'distance');
+                document.getElementById("lightValue").textContent = "0";
+                document.getElementById("distanceValue").textContent = "0 cm";
+            });
+        }
+
+        function openTab(evt, tabName) {
+            const tabContents = document.getElementsByClassName('tab-content');
+            for (let content of tabContents) {
+                content.style.display = 'none';
+            }
+
+            const tabButtons = document.querySelectorAll('.tabs button');
+            for (let button of tabButtons) {
+                button.classList.remove('active');
+            }
+
+            document.getElementById(tabName).style.display = 'block';
+            if (evt) {
+                evt.currentTarget.classList.add('active');
+            } else {
+                document.querySelector('.tabs button').classList.add('active');
+            }
+        }
+    </script>
+</body>
+</html>
